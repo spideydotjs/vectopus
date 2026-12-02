@@ -11,50 +11,12 @@ services:
     environment:
       - PORT=3000
       - HOSTNAME=0.0.0.0
-      - OLLAMA_BASE_URL=http://ollama:11434
-      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5-coder:1.5b}
+      - LLM_PROVIDER=${LLM_PROVIDER:-selfhosted}
+      - LLM_MODEL=${LLM_MODEL:-qwen2.5-coder:3b}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_BASE_URL=${LLM_BASE_URL:-}
+      - SELFHOSTED_API_KEY=${SELFHOSTED_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
     env_file:
       - .env.local
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    depends_on:
-      ollama:
-        condition: service_healthy
-      ollama-model-init:
-        condition: service_completed_successfully
-
-  ollama:
-    image: ollama/ollama:latest
-    container_name: vectopus-ollama
-    restart: unless-stopped
-    # Map to host port 11435 on localhost only to prevent unauthorized remote access
-    ports:
-      - "127.0.0.1:${OLLAMA_HOST_PORT:-11435}:11434"
-    volumes:
-      - ollama_data:/root/.ollama
-    healthcheck:
-      test: ["CMD-SHELL", "ollama list || exit 1"]
-      interval: 4s
-      timeout: 4s
-      retries: 6
-      start_period: 3s
-
-  ollama-model-init:
-    image: curlimages/curl:latest
-    container_name: vectopus-model-init
-    depends_on:
-      ollama:
-        condition: service_healthy
-    environment:
-      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen2.5-coder:1.5b}
-    restart: "no"
-    entrypoint:
-      - "sh"
-      - "-c"
-      - |
-        echo "Checking/pulling $${OLLAMA_MODEL} into container..."
-        curl -s -X POST http://ollama:11434/api/pull -d "{\"name\": \"$${OLLAMA_MODEL}\", \"stream\": false}"
-        echo "Model initialization complete!"
-
-volumes:
-  ollama_data:

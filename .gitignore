@@ -33,3 +33,8 @@ dist-ssr
 .next/
 out/
 next-env.d.ts
+
+# Local LLM Models and Binaries
+models/
+*.gguf
+llama-bin/

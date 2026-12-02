@@ -1,20 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { cleanMermaidCode } from "@/lib/diagrams";
-import { checkOllamaHealth, generateWithOllama } from "@/lib/ollama";
+import { checkLlmHealth, generateWithLlm, PROVIDER_MODELS } from "@/lib/llm";
 import { checkRateLimit, llmConcurrencyLimiter } from "@/lib/rate-limit";
 
 export async function GET() {
-  const ollamaHealth = await checkOllamaHealth();
+  const llmHealth = await checkLlmHealth();
 
   return NextResponse.json({
-    provider: "ollama",
-    model: ollamaHealth.model,
-    isOnline: ollamaHealth.isOnline,
-    hasModel: ollamaHealth.hasModel,
-    models: ollamaHealth.models,
-    baseUrl: ollamaHealth.baseUrl,
-    hasServerKey: ollamaHealth.isOnline && ollamaHealth.hasModel,
-    serverKeyMasked: `Ollama (${ollamaHealth.model})`,
+    provider: llmHealth.provider,
+    model: llmHealth.model,
+    isOnline: llmHealth.isOnline,
+    hasModel: llmHealth.hasModel,
+    models: llmHealth.models,
+    providerModels: PROVIDER_MODELS,
+    baseUrl: llmHealth.baseUrl,
+    hasServerKey: llmHealth.hasApiKey,
+    serverKeyMasked: llmHealth.keyMasked,
+    statusMessage: llmHealth.statusMessage,
   });
 }
 
@@ -37,17 +39,20 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  let isStreamingResponse = false;
+
   try {
     const body = await req.json();
     const {
       prompt,
-      type = "flowchart",
       action = "generate",
       nodeToExpand,
       existingCode,
       orientation = "TD",
       complexity = "standard",
       compact = false,
+      stream = false,
+      apiConfig,
     } = body;
 
     // Validate inputs
@@ -73,7 +78,6 @@ export async function POST(req: NextRequest) {
     }
 
     const safeOrientation = ["TD", "TB", "LR", "RL", "BT"].includes(orientation) ? orientation : "TD";
-    const safeType = type === "mindmap" ? "mindmap" : "flowchart";
 
     // Build the AI instruction prompt
     let userPrompt = "";
@@ -82,25 +86,7 @@ export async function POST(req: NextRequest) {
       const safeLabel = String(nodeToExpand.label || "").slice(0, 200).replace(/[<>\\]/g, "");
       const safeId = String(nodeToExpand.id || "").slice(0, 100).replace(/[^a-zA-Z0-9_-]/g, "");
 
-      if (safeType === "mindmap") {
-        userPrompt = `You are an expert visual knowledge architect and programmer.
-Given this existing Mermaid mindmap:
-\`\`\`mermaid
-${existingCode}
-\`\`\`
-
-The user wants to EXPAND the specific node/topic: "${safeLabel}".
-Provide 3 to 5 specific, high-value sub-branches or detailed subtopics for "${safeLabel}".
-Rules:
-- NEVER use emojis in topic labels. Use clean, professional text.
-Respond with a JSON object in this exact format:
-{
-  "expandedChildren": ["Subtopic 1", "Subtopic 2", "Subtopic 3", "Subtopic 4"]
-}
-Do NOT include markdown, commentary, or text outside the JSON object.`;
-      } else {
-        // Flowchart node expansion
-        userPrompt = `You are a senior software and systems architect.
+      userPrompt = `You are a senior software and systems architect.
 Given this existing Mermaid flowchart:
 \`\`\`mermaid
 ${existingCode}
@@ -115,49 +101,21 @@ Requirements:
 3. Every node label must be enclosed in double quotes: id["Label"].
 4. NEVER use emojis in node labels. Use clean, executive-ready technical wording.
 5. Output ONLY the raw Mermaid code block. No explanations.`;
-      }
     } else {
-      // Standard generation
+      // Standard flowchart generation
       const safeUserPrompt = String(prompt || "").replace(/[`\\]/g, "");
-      if (safeType === "mindmap") {
-        userPrompt = `You are an elite visual information architect and executive diagram designer.
-Create a clean, professional, richly structured Mermaid.js mindmap about:
-"${safeUserPrompt}"
+      const pptGuide = compact
+        ? "COMPACT PRESENTATION (PPT) MODE: Optimize for 16:9 slides. Keep node labels short and impactful (max 4-5 words per step). Maintain clear sequential flow that fits onto a single presentation slide without sprawling."
+        : "";
 
-Complexity level: ${complexity}.
+      const complexityGuide =
+        complexity === "overview"
+          ? "Keep it high-level with 5 to 7 main stages."
+          : complexity === "deep"
+            ? "Provide a deep, production-grade architecture with subgraphs, validation steps, databases, caches, queues, and failure/retry paths."
+            : "Provide a balanced, clear workflow with 8 to 12 steps including decision points and alternative paths.";
 
-Strict Rules for the Mermaid Mindmap:
-1. Start with the line: 'mindmap'
-2. Define the central root with a double circle:
-   '  root((Main Subject Title))'
-3. Provide 4 to 6 primary branches with rounded or hexagonal shapes:
-   e.g. '    ("Core Architecture")', '    {{"Security and Governance"}}', '    ("Data Infrastructure")'
-4. Provide 3 to 5 detailed sub-branches under each category:
-   e.g. '      )"Distributed Consensus"(' or '      ("Edge Synchronization")'
-5. Provide 2 to 4 specific, high-value leaves with square shapes containing concrete metrics, protocols, or tools:
-   e.g. '        ["Raft State Machine"]', '        ["Sub-5ms Latency SLA"]'
-6. Use diverse shapes across levels:
-   - Root: (("Title"))
-   - Level 1: ("Category") or {{"Category"}}
-   - Level 2: )"Subtopic"( or ("Subtopic")
-   - Level 3+: ["Detail"]
-7. ABSOLUTE REQUIREMENT: NEVER use any emojis or icons. Use strictly clean, professional text labels.
-8. Wrap every label in double quotes. NEVER leave raw unquoted colons, backslashes, or unquoted parentheses inside labels.
-9. Output ONLY the raw Mermaid mindmap code block. Do NOT include explanations or markdown outside the code block.`;
-      } else {
-        // Flowchart
-        const pptGuide = compact
-          ? "COMPACT PRESENTATION (PPT) MODE: Optimize for 16:9 slides. Keep node labels short and impactful (max 4-5 words per step). Maintain clear sequential flow that fits onto a single presentation slide without sprawling."
-          : "";
-
-        const complexityGuide =
-          complexity === "overview"
-            ? "Keep it high-level with 5 to 7 main stages."
-            : complexity === "deep"
-              ? "Provide a deep, production-grade architecture with subgraphs, validation steps, databases, caches, queues, and failure/retry paths."
-              : "Provide a balanced, clear workflow with 8 to 12 steps including decision points and alternative paths.";
-
-        userPrompt = `You are a principal systems architect and software engineer. Create a professional, clear Mermaid.js flowchart about:
+      userPrompt = `You are a principal systems architect and software engineer. Create a professional, clear Mermaid.js flowchart about:
 "${safeUserPrompt}"
 
 Flowchart orientation: ${safeOrientation}
@@ -178,53 +136,87 @@ Strict Rules for Mermaid Flowchart:
 7. Use subgraphs to organize sections (e.g. subgraph Auth ["1. Authentication"] ... end).
 8. Ensure 100% valid Mermaid syntax that renders cleanly.
 9. Output ONLY the Mermaid flowchart code. Do NOT include explanations.`;
-      }
     }
 
-    const ollamaResult = await generateWithOllama({
-      prompt: userPrompt,
-      system:
-        "You are an expert Qwen 2.5 Coder diagram architect specializing in Mermaid.js and clean software architectures. Output ONLY valid Mermaid syntax or requested JSON. No preamble or markdown outside code blocks.",
-      format: action === "expand_node" && safeType === "mindmap" ? "json" : undefined,
-      temperature: 0.15,
-    });
-
-    const responseText = ollamaResult.text;
-    const usedModel = ollamaResult.model;
-
-    // If expanding mindmap, parse JSON children
-    if (action === "expand_node" && safeType === "mindmap") {
-      try {
-        const jsonMatch = responseText.match(/\{[\s\S]*?\}/);
-        if (jsonMatch) {
-          const parsed = JSON.parse(jsonMatch[0]);
-          if (Array.isArray(parsed.expandedChildren) && parsed.expandedChildren.length > 0) {
-            return NextResponse.json({
-              success: true,
-              action: "expand_node",
-              expandedChildren: parsed.expandedChildren.map((item: unknown) => String(item).slice(0, 100)),
-              provider: "ollama",
-              model: usedModel,
-            });
+    const overrides =
+      apiConfig && typeof apiConfig === "object"
+        ? {
+            provider: typeof apiConfig.provider === "string" ? apiConfig.provider : undefined,
+            model: typeof apiConfig.model === "string" ? apiConfig.model : undefined,
+            apiKey: typeof apiConfig.apiKey === "string" ? apiConfig.apiKey : undefined,
+            baseUrl: typeof apiConfig.baseUrl === "string" ? apiConfig.baseUrl : undefined,
           }
-        }
-      } catch (e) {
-        console.warn("JSON parse failed for expanded children, falling back to line parsing", e);
-      }
-      // Fallback: extract lines
-      const cleanLines = responseText
-        .split(/\r?\n/)
-        .map((l) => l.replace(/^[-*•0-9.)\s]+/, "").trim())
-        .filter((l) => l.length > 1 && !l.startsWith("{") && !l.startsWith("}") && !l.startsWith("```"));
+        : undefined;
 
-      return NextResponse.json({
-        success: true,
-        action: "expand_node",
-        expandedChildren: cleanLines.slice(0, 5).map((l) => l.slice(0, 100)),
-        provider: "ollama",
-        model: usedModel,
+    const systemPrompt =
+      "You are an expert diagram architect specializing in Mermaid.js flowcharts and clean software architectures. Output ONLY valid Mermaid flowchart syntax. No preamble or markdown outside code blocks.";
+
+    if (stream === true) {
+      isStreamingResponse = true;
+      const encoder = new TextEncoder();
+
+      const ndjsonStream = new ReadableStream({
+        async start(controller) {
+          const send = (payload: Record<string, unknown>) => {
+            controller.enqueue(encoder.encode(`${JSON.stringify(payload)}\n`));
+          };
+
+          try {
+            const llmResult = await generateWithLlm({
+              prompt: userPrompt,
+              system: systemPrompt,
+              temperature: 0.15,
+              maxTokens: 1536,
+              overrides,
+              onChunk: (delta, fullText) => {
+                send({ type: "chunk", delta, fullText });
+              },
+            });
+
+            const cleanedCode = cleanMermaidCode(llmResult.text);
+            send({
+              type: "done",
+              success: true,
+              code: cleanedCode,
+              raw: llmResult.text,
+              typeName: "flowchart",
+              provider: llmResult.provider,
+              model: llmResult.model,
+            });
+          } catch (err: unknown) {
+            const errorMsg = err instanceof Error ? err.message : String(err);
+            console.error("Diagram stream generation error:", errorMsg);
+            send({
+              type: "error",
+              success: false,
+              error: errorMsg || "Failed to generate diagram.",
+            });
+          } finally {
+            llmConcurrencyLimiter.release();
+            controller.close();
+          }
+        },
+      });
+
+      return new Response(ndjsonStream, {
+        headers: {
+          "Content-Type": "application/x-ndjson; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+        },
       });
     }
+
+    const llmResult = await generateWithLlm({
+      prompt: userPrompt,
+      system: systemPrompt,
+      temperature: 0.15,
+      maxTokens: 1536,
+      overrides,
+    });
+
+    const responseText = llmResult.text;
+    const usedModel = llmResult.model;
+    const usedProvider = llmResult.provider;
 
     const cleanedCode = cleanMermaidCode(responseText);
 
@@ -232,8 +224,8 @@ Strict Rules for Mermaid Flowchart:
       success: true,
       code: cleanedCode,
       raw: responseText,
-      type: safeType,
-      provider: "ollama",
+      type: "flowchart",
+      provider: usedProvider,
       model: usedModel,
     });
   } catch (err: unknown) {
@@ -243,11 +235,13 @@ Strict Rules for Mermaid Flowchart:
     return NextResponse.json(
       {
         success: false,
-        error: "Failed to generate diagram with Ollama. Please check that the local AI service is online and try again.",
+        error: errorMsg || "Failed to generate diagram. Please check your API configuration and try again.",
       },
       { status: 500 }
     );
   } finally {
-    llmConcurrencyLimiter.release();
+    if (!isStreamingResponse) {
+      llmConcurrencyLimiter.release();
+    }
   }
 }

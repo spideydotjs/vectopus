@@ -3,9 +3,8 @@ import assert from "node:assert/strict";
 import {
   cleanMermaidCode,
   autoRepairMermaid,
-  parseMindmapToTree,
-  countDescendants,
-  treeToMindmap,
+  extractFlowchartNodes,
+  SAMPLE_DIAGRAMS,
 } from "./diagrams.ts";
 
 test("cleanMermaidCode extracts diagram from markdown fence and normalizes syntax", () => {
@@ -34,27 +33,9 @@ test("autoRepairMermaid converts problematic brackets into safe shapes", () => {
   assert.ok(repaired.includes('Node2["Action"]'));
 });
 
-test("parseMindmapToTree and treeToMindmap preserve structure", () => {
-  const mindmapCode = `mindmap
-  root((System Root))
-    ("Branch One")
-      ["Leaf A"]
-      ["Leaf B"]
-    ("Branch Two")
-      ["Leaf C"]`;
-
-  const tree = parseMindmapToTree(mindmapCode);
-  assert.ok(tree !== null);
-  assert.equal(tree?.label, "System Root");
-  assert.equal(tree?.children.length, 2);
-  assert.equal(tree?.children[0].label, "Branch One");
-  assert.equal(tree?.children[0].children.length, 2);
-
-  const totalDescendants = countDescendants(tree!);
-  assert.equal(totalDescendants, 5);
-
-  const serialized = treeToMindmap(tree!);
-  assert.ok(serialized.startsWith("mindmap"));
-  assert.ok(serialized.includes("System Root"));
-  assert.ok(serialized.includes("Branch One"));
+test("extractFlowchartNodes extracts unique node IDs and labels", () => {
+  const code = SAMPLE_DIAGRAMS.flowcharts[0].code;
+  const nodes = extractFlowchartNodes(code);
+  assert.ok(nodes.length > 0);
+  assert.ok(nodes.some((n) => n.id === "Start"));
 });

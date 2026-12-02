@@ -48,7 +48,7 @@ export function checkRateLimit(
 }
 
 /**
- * Concurrency limiter to prevent overloading local Ollama engine.
+ * Concurrency limiter to prevent overloading local LLM engine.
  */
 class ConcurrencyLimiter {
   private active = 0;

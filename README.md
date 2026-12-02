@@ -2,9 +2,9 @@
 
 ![Vectopus Banner](public/banner.png)
 
-Vectopus is a high-performance vector and diagram engineering suite. It pairs a client-side raster-to-vector tracer (PNG/JPG/WEBP to SVG) with an AI diagram studio powered by local Ollama models (`qwen2.5-coder:1.5b`).
+Vectopus is a high-performance vector and diagram engineering suite. It pairs a client-side raster-to-vector tracer (PNG/JPG/WEBP to SVG) with an AI Flowchart & SVG Studio powered by **Self-Hosted LLM APIs** (Ollama, vLLM, llama.cpp), **Google Gemini**, or **Anthropic Claude**.
 
-The entire architecture is containerized and runs 100% locally with Docker Compose—no external AI cloud APIs, subscriptions, or API keys required.
+You can configure your API provider, model, and key either via server environment variables (`.env.local`) or directly inside the in-app **Self-Hosted AI Configuration** modal.
 
 ---
 
@@ -13,7 +13,7 @@ The entire architecture is containerized and runs 100% locally with Docker Compo
 ### Diagram Studio & Architecture Flowcharts
 ![Vectopus Diagram Studio](public/flowchart.png)
 
-### Compact PPT Mode & Mindmaps
+### Compact PPT Mode & Flowcharts
 ![Vectopus Studio Overview](public/studio.png)
 
 ### Raster-to-Vector Preprocessor & Interactive Split View
@@ -26,10 +26,10 @@ The entire architecture is containerized and runs 100% locally with Docker Compo
 
 ## Core Capabilities
 
-### 1. AI Flowchart & Mindmap Studio
+### 1. AI Flowchart Studio
 - **Default Flowchart Workspace**: Architectural diagrams, execution pipelines, and dataflows ready on launch.
-- **Local Ollama Inference**: Generates clean, robust Mermaid syntax using `qwen2.5-coder:1.5b` with automated syntax self-repair.
-- **Node-Level AI Expansion**: Click any flowchart or mindmap node to trigger contextual branch expansion directly from the canvas.
+- **Self-Hosted AI Inference**: Generates clean, robust Mermaid flowchart syntax using your Self-Hosted LLM API (or Gemini / Anthropic) with live code streaming and automated syntax self-repair.
+- **Node-Level AI Expansion**: Click any flowchart node to trigger contextual branch expansion directly from the canvas.
 - **Compact PPT Mode**: Reduces spacing (`nodeSpacing: 22`, `rankSpacing: 30`) and optimizes orientation for slide presentations.
 - **Presentation Export**: One-click **download ppt (16:9)** slide generation (2880x1620 / 3840x2160) alongside standard vector SVG and high-resolution PNG exports.
 - **High-Visibility Typography**: Clean, high-contrast text rendering with selectable font scaling (`14px`, `16px`, `18px`) and zero line glow.
@@ -44,19 +44,17 @@ The entire architecture is containerized and runs 100% locally with Docker Compo
 - **Background Removal**: Auto-detection and interactive eyedropper chroma-key background removal.
 - **5 Vectorization Presets**: Optimized profiles for logos, detailed illustrations, black-and-white silhouettes, technical outlines, and pixel art.
 - **Interactive Split Slider**: Real-time curtain comparison overlay between the source raster pixels and generated SVG paths.
-- **Local AI Vector Refinement**: Prompt-guided SVG simplification, recoloring, and path smoothing via the local model.
+- **AI Vector Refinement**: Prompt-guided SVG simplification, recoloring, and path smoothing via your configured cloud LLM API.
 
 ---
 
 ## Architecture & Docker Setup
 
-Vectopus runs as a completely self-contained Docker multi-container system:
+Vectopus runs as a lightweight Next.js 15 standalone container (`vectopus-app`) that connects directly to your chosen LLM API:
 
-- **vectopus-app**: Next.js 15 standalone application container.
-- **vectopus-ollama**: Official Ollama container managing model execution.
-- **vectopus-model-init**: Ephemeral bootstrap container that ensures the `qwen2.5-coder:1.5b` weights are downloaded and healthy.
-
-> **Note**: You do not need to install Ollama or Python on your host machine. Docker manages the entire AI inference environment and persistent model storage (`ollama_data` volume).
+- **Self-Hosted** (Ollama, vLLM, llama.cpp, or any OpenAI-compatible endpoint)
+- **Google Gemini** (`generativelanguage.googleapis.com`)
+- **Anthropic Claude** (`api.anthropic.com`)
 
 ---
 
@@ -92,7 +90,7 @@ If you prefer to run the Next.js development server directly on your host machin
 
 1. **Prerequisites**:
    - Node.js 20+
-   - Ollama installed locally (or running via Docker on port 11434)
+   - A Self-Hosted LLM endpoint (e.g. Ollama / vLLM) or a Gemini / Anthropic API key
 
 2. **Install dependencies**:
    ```bash
@@ -100,18 +98,16 @@ If you prefer to run the Next.js development server directly on your host machin
    ```
 
 3. **Configure environment variables**:
-   Create a `.env.local` file:
+   Copy `.env.example` to `.env.local` and add your endpoint & key:
    ```env
-   OLLAMA_BASE_URL="http://localhost:11434"
-   OLLAMA_MODEL="qwen2.5-coder:1.5b"
+   LLM_PROVIDER="selfhosted"
+   LLM_BASE_URL="https://llm.sonusid.in/v1"
+   LLM_MODEL="qwen2.5-coder:3b"
+   LLM_API_KEY="your-api-key-here"
    ```
+   *(Alternatively, you can enter your API key directly in the in-app **API Configuration** modal.)*
 
-4. **Pull the model**:
-   ```bash
-   ollama pull qwen2.5-coder:1.5b
-   ```
-
-5. **Start the development server**:
+4. **Start the development server**:
    ```bash
    npm run dev
    ```
@@ -136,7 +132,7 @@ npm run build
 - **Styling**: Tailwind CSS v4
 - **Diagram Engine**: Mermaid.js with custom layout post-processing
 - **Vector Engine**: ImageTracerJS + HTML5 Canvas
-- **AI Inference**: Local Ollama daemon (`qwen2.5-coder:1.5b`)
+- **AI Inference**: Self-Hosted LLM APIs (Ollama, vLLM, llama.cpp) + Google Gemini & Anthropic Claude
 - **Icons**: Lucide React
 - **Containerization**: Docker & Docker Compose
 

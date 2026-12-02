@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { generateWithOllama } from "@/lib/ollama";
+import { generateWithLlm } from "@/lib/llm";
 import { checkRateLimit, llmConcurrencyLimiter } from "@/lib/rate-limit";
+import { extractValidSvg } from "@/lib/svg-utils";
 
 const MAX_SVG_BYTES = 250 * 1024; // 250KB
 
@@ -29,6 +30,7 @@ export async function POST(req: NextRequest) {
       svg,
       prompt = "Clean up paths, smooth contours, and harmonize colors.",
       preset = "smooth",
+      apiConfig,
     } = body;
 
     if (!svg || typeof svg !== "string") {
@@ -91,38 +93,36 @@ Strict Rules:
 2. Clean up redundant, ragged, or noisy path fragments into clean vector paths.
 3. Use modern SVG techniques (e.g. <defs>, <linearGradient>, <radialGradient>, clean fills, clean strokes) where appropriate.
 4. Ensure the output is 100% VALID, self-contained SVG with xmlns="http://www.w3.org/2000/svg" and viewBox.
-5. Return ONLY the raw SVG code inside an \`\`\`xml ... \`\`\` code block. Do NOT include markdown commentary before or after.`;
+5. Return ONLY raw <svg>...</svg> XML markup with NO markdown backticks or commentary.`;
 
-    const ollamaResult = await generateWithOllama({
+    const overrides =
+      apiConfig && typeof apiConfig === "object"
+        ? {
+            provider: typeof apiConfig.provider === "string" ? apiConfig.provider : undefined,
+            model: typeof apiConfig.model === "string" ? apiConfig.model : undefined,
+            apiKey: typeof apiConfig.apiKey === "string" ? apiConfig.apiKey : undefined,
+            baseUrl: typeof apiConfig.baseUrl === "string" ? apiConfig.baseUrl : undefined,
+          }
+        : undefined;
+
+    const llmResult = await generateWithLlm({
       prompt: userPrompt,
       system:
-        "You are an expert Qwen 2.5 Coder vector graphics engineer. Output ONLY valid XML SVG code within ```xml ``` code fences.",
+        "You are an expert vector graphics engineer. Output ONLY valid, standalone <svg>...</svg> XML markup without markdown fences.",
       temperature: 0.2,
+      overrides,
     });
 
-    const responseText = ollamaResult.text;
-    const usedModel = ollamaResult.model;
+    const responseText = llmResult.text;
+    const usedModel = llmResult.model;
+    const usedProvider = llmResult.provider;
 
-    // Extract SVG from code block or raw text
-    let refinedSvg = "";
-    const xmlMatch = responseText.match(/```(?:xml|svg)?\s*([\s\S]*?)```/i);
-    if (xmlMatch && xmlMatch[1]) {
-      refinedSvg = xmlMatch[1].trim();
-    } else {
-      const svgTagMatch = responseText.match(/<svg[\s\S]*<\/svg>/i);
-      if (svgTagMatch) {
-        refinedSvg = svgTagMatch[0].trim();
-      }
-    }
-
-    if (!refinedSvg || !refinedSvg.includes("<svg")) {
-      throw new Error("Ollama did not return a valid SVG structure. Please try again with a simpler prompt.");
-    }
+    const refinedSvg = extractValidSvg(responseText);
 
     return NextResponse.json({
       success: true,
       refinedSvg,
-      provider: "ollama",
+      provider: usedProvider,
       model: usedModel,
     });
   } catch (err: unknown) {
@@ -132,7 +132,7 @@ Strict Rules:
     return NextResponse.json(
       {
         success: false,
-        error: "Failed to refine SVG with Ollama. Please verify the AI service is reachable and try again.",
+        error: errorMsg || "Failed to refine SVG with the configured AI API. Please check your API settings and try again.",
       },
       { status: 500 }
     );

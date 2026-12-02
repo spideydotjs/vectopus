@@ -4,10 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import mermaid from "mermaid";
 import {
   Workflow,
-  BrainCircuit,
   Sparkles,
-  Plus,
-  Minus,
   Download,
   Copy,
   Check,
@@ -15,40 +12,24 @@ import {
   ZoomOut,
   Maximize2,
   Minimize2,
-  RotateCcw,
-  FileCode,
-  Layers,
   RefreshCw,
-  FolderTree,
-  ChevronRight,
-  ChevronDown,
-  Info,
   Sliders,
   AlertCircle,
-  ArrowRight,
   Sun,
   Moon,
   Presentation,
   Type,
   Cpu,
-  Server,
   X,
 } from "lucide-react";
 import {
-  MindmapTreeNode,
   SAMPLE_DIAGRAMS,
-  appendChildrenToNode,
   autoRepairMermaid,
   cleanMermaidCode,
-  countDescendants,
   extractFlowchartNodes,
-  parseMindmapToTree,
-  setTreeCollapseByDepth,
-  toggleNodeCollapseInTree,
-  treeToMindmap,
 } from "@/lib/diagrams";
+import { readNdjsonStream } from "@/lib/stream-client";
 
-type DiagramType = "flowchart" | "mindmap";
 type FlowchartOrientation = "TD" | "LR";
 type ComplexityLevel = "overview" | "standard" | "deep";
 
@@ -89,24 +70,24 @@ export const DIAGRAM_THEMES: Record<DiagramThemeId, DiagramThemeConfig> = {
     dark: {
       canvasBg: "#09090b",
       canvasDot: "#27272a",
-      cardBg: "#131318",
-      border: "#2a2a30",
+      cardBg: "#14141b",
+      border: "#3f3f4e",
       hoverBorder: "#ec4899",
-      textColor: "#f4f4f5",
+      textColor: "#f8fafc",
       mutedText: "#a1a1aa",
-      nodeBkg: "#1a1a22",
-      subgraphBkg: "#111116",
-      lineColor: "#52525b",
+      nodeBkg: "#181824",
+      subgraphBkg: "#101018",
+      lineColor: "#71717a",
       accent: "#ec4899",
     },
     light: {
       canvasBg: "#faf7f9",
       canvasDot: "#e0d5db",
       cardBg: "#ffffff",
-      border: "#e5dee2",
+      border: "#d4c8d0",
       hoverBorder: "#ec4899",
       textColor: "#18181b",
-      mutedText: "#71717a",
+      mutedText: "#52525b",
       nodeBkg: "#ffffff",
       subgraphBkg: "#fdf2f8",
       lineColor: "#64748b",
@@ -257,7 +238,6 @@ export function DiagramStudio({
   onToggleColorMode,
 }: DiagramStudioProps = {}) {
   // Studio configuration states
-  const [diagramType, setDiagramType] = useState<DiagramType>("flowchart");
   const [prompt, setPrompt] = useState<string>("");
   const [orientation, setOrientation] = useState<FlowchartOrientation>("TD");
   const [complexity, setComplexity] = useState<ComplexityLevel>("standard");
@@ -277,16 +257,15 @@ export function DiagramStudio({
   const [isCompactPpt, setIsCompactPpt] = useState<boolean>(false);
   const [textSize, setTextSize] = useState<"normal" | "large" | "xlarge">("large");
 
-  // Code and tree states
+  // Code states
   const [mermaidCode, setMermaidCode] = useState<string>(SAMPLE_DIAGRAMS.flowcharts[0].code);
   const [diagramTitle, setDiagramTitle] = useState<string>("E-Commerce Checkout & Payment Flow");
-  const [mindmapTree, setMindmapTree] = useState<MindmapTreeNode | null>(null);
-  const [mindmapMaxDepth, setMindmapMaxDepth] = useState<number | null>(null);
 
   // SVG rendering states
   const [svgContent, setSvgContent] = useState<string>("");
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
   const [isExpandingNode, setIsExpandingNode] = useState<boolean>(false);
+  const [streamingCode, setStreamingCode] = useState<string>("");
   const [renderError, setRenderError] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
 
@@ -302,18 +281,23 @@ export function DiagramStudio({
   const dragStart = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const canvasContainerRef = useRef<HTMLDivElement>(null);
   const svgWrapperRef = useRef<HTMLDivElement>(null);
+  const renderSeqRef = useRef<number>(0);
 
   // Inspection and export states
   const [activeTab, setActiveTab] = useState<"diagram" | "mermaid" | "svg">("diagram");
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [copiedSvg, setCopiedSvg] = useState<boolean>(false);
 
-  // Ollama local AI model states
-  const [ollamaOnline, setOllamaOnline] = useState<boolean>(true);
-  const [ollamaModel, setOllamaModel] = useState<string>("qwen2.5-coder:1.5b");
-  const [ollamaBaseUrl, setOllamaBaseUrl] = useState<string>("http://localhost:11434");
-  const [installedModels, setInstalledModels] = useState<string[]>([]);
-  const [showOllamaModal, setShowOllamaModal] = useState<boolean>(false);
+  // Self-Hosted AI & model states
+  const [llmOnline, setLlmOnline] = useState<boolean>(false);
+  const [llmProvider, setLlmProvider] = useState<"selfhosted" | "gemini" | "anthropic">("selfhosted");
+  const [llmModel, setLlmModel] = useState<string>("qwen2.5-coder:3b");
+  const [llmBaseUrl, setLlmBaseUrl] = useState<string>("http://127.0.0.1:11434/v1");
+  const [hasServerKey, setHasServerKey] = useState<boolean>(false);
+  const [serverKeyMasked, setServerKeyMasked] = useState<string | null>(null);
+  const [clientApiKey, setClientApiKey] = useState<string>("");
+  const [customBaseUrl, setCustomBaseUrl] = useState<string>("");
+  const [showLlmModal, setShowLlmModal] = useState<boolean>(false);
 
   // Active palette helper
   const currentPalette = useMemo(() => {
@@ -336,39 +320,79 @@ export function DiagramStudio({
     }
   }, [colorMode]);
 
-  // Initialize and check Ollama status on mount
+  // Initialize and check Cloud API status & load saved client overrides on mount
   useEffect(() => {
+    let saved: { provider?: string; model?: string; apiKey?: string; baseUrl?: string } | null = null;
+    try {
+      const raw = localStorage.getItem("vectopus_api_config");
+      if (raw) saved = JSON.parse(raw);
+    } catch {
+      // Ignore localStorage errors
+    }
+
+    if (saved) {
+      if (saved.provider === "selfhosted" || saved.provider === "openai") {
+        setLlmProvider("selfhosted");
+      } else if (saved.provider === "gemini" || saved.provider === "anthropic") {
+        setLlmProvider(saved.provider);
+      }
+      if (saved.model) setLlmModel(saved.model);
+      if (saved.apiKey) setClientApiKey(saved.apiKey);
+      if (saved.baseUrl) setCustomBaseUrl(saved.baseUrl);
+    }
+
     fetch("/api/diagram")
       .then((r) => r.json())
       .then((data) => {
-        if (data.isOnline !== undefined) {
-          setOllamaOnline(!!data.isOnline);
+        const serverReady = !!data.isOnline;
+        setHasServerKey(!!data.hasServerKey);
+        setServerKeyMasked(data.serverKeyMasked || null);
+        setLlmOnline(serverReady || !!saved?.apiKey);
+        if (!saved?.provider && data.provider) {
+          setLlmProvider(data.provider);
         }
-        if (data.model) {
-          setOllamaModel(data.model);
+        if (!saved?.model && data.model) {
+          setLlmModel(data.model);
         }
         if (data.baseUrl) {
-          setOllamaBaseUrl(data.baseUrl);
-        }
-        if (data.models) {
-          setInstalledModels(data.models);
+          setLlmBaseUrl(data.baseUrl);
         }
       })
       .catch((e) => {
-        console.warn("Could not check Ollama status", e);
-        setOllamaOnline(false);
+        console.warn("Could not check API status", e);
+        setLlmOnline(!!saved?.apiKey);
       });
   }, []);
 
-  // Parse mindmap tree whenever diagramType is mindmap and code changes
-  useEffect(() => {
-    if (diagramType === "mindmap") {
-      const tree = parseMindmapToTree(mermaidCode);
-      if (tree) {
-        setMindmapTree(tree);
-      }
+  const activeApiConfig = useMemo(() => {
+    return {
+      provider: llmProvider,
+      model: llmModel.trim() || undefined,
+      apiKey: clientApiKey.trim() || undefined,
+      baseUrl: customBaseUrl.trim() || undefined,
+    };
+  }, [llmProvider, llmModel, clientApiKey, customBaseUrl]);
+
+  const saveApiSettings = () => {
+    try {
+      localStorage.setItem("vectopus_api_config", JSON.stringify(activeApiConfig));
+    } catch {
+      // Ignore storage errors
     }
-  }, [diagramType, mermaidCode]);
+    setLlmOnline(hasServerKey || !!clientApiKey.trim());
+    setShowLlmModal(false);
+  };
+
+  const clearApiOverrides = () => {
+    try {
+      localStorage.removeItem("vectopus_api_config");
+    } catch {
+      // Ignore storage errors
+    }
+    setClientApiKey("");
+    setCustomBaseUrl("");
+    setLlmOnline(hasServerKey);
+  };
 
   // Render Mermaid code to SVG with clean theme styling, zero glow, and auto-repair
   const renderMermaid = useCallback(
@@ -394,6 +418,7 @@ export function DiagramStudio({
       try {
         mermaid.initialize({
           startOnLoad: false,
+          suppressErrorRendering: true,
           securityLevel: "loose",
           theme: "base",
           flowchart: {
@@ -431,21 +456,17 @@ export function DiagramStudio({
         console.warn("Mermaid initialize error:", initErr);
       }
 
-      // Clean any prior temporary mermaid error elements from document body
-      if (typeof document !== "undefined") {
-        document.querySelectorAll("[id^='dmermaid_diag_']").forEach((el) => el.remove());
-      }
-
+      const renderSeq = ++renderSeqRef.current;
       const sanitized = cleanMermaidCode(codeToRender);
 
-      // Post-process SVG with clean, crisp modern styles — completely zero glow, enlarged high-contrast typography
+      // Post-process SVG with minimal, flat, clean geometry and crisp typography
       const postProcessSvg = (rawSvg: string): string => {
         const injectedStyles = `
 <style>
   svg {
     font-family: "Inter", "SF Pro Display", -apple-system, system-ui, sans-serif !important;
   }
-  /* Flowchart connection lines - clean neutral lines, absolutely NO glow */
+  /* Flowchart connection lines - clean minimal lines */
   .flowchart-link,
   .edgePath .path,
   path.path {
@@ -453,9 +474,10 @@ export function DiagramStudio({
     stroke-width: 1.4px !important;
     stroke-linecap: round !important;
     stroke-linejoin: round !important;
+    fill: none !important;
     filter: none !important;
   }
-  /* Flowchart arrowheads - clean neutral match */
+  /* Flowchart arrowheads */
   .arrowMarkerPath,
   .arrowheadPath,
   marker path {
@@ -463,65 +485,47 @@ export function DiagramStudio({
     stroke: none !important;
     filter: none !important;
   }
-  /* Mindmap branches - clean neutral curves */
-  .mindmap-edges path,
-  path.mindmap-edge,
-  .edge-thickness-normal {
-    stroke: ${palette.lineColor} !important;
-    stroke-width: 1.4px !important;
-    stroke-linecap: round !important;
-    filter: none !important;
-  }
-  /* Flowchart node boxes - subtle border, clean geometry */
+  /* Flowchart node boxes - flat minimal geometry, zero shadows */
   .node rect,
   .node circle,
+  .node ellipse,
   .node polygon,
   .node path {
     rx: ${compact ? "6px" : "8px"};
     ry: ${compact ? "6px" : "8px"};
+    fill: ${palette.nodeBkg} !important;
     stroke: ${palette.border} !important;
     stroke-width: 1.25px !important;
-    transition: stroke 0.15s ease, opacity 0.15s ease;
+    transition: stroke 0.15s ease;
     filter: none !important;
     cursor: pointer;
   }
   .node:hover rect,
   .node:hover circle,
-  .node:hover polygon {
+  .node:hover ellipse,
+  .node:hover polygon,
+  .node:hover path {
     stroke: ${palette.hoverBorder} !important;
-    stroke-width: 1.75px !important;
-    opacity: 0.96;
+    stroke-width: 1.5px !important;
   }
-  /* Mindmap node shapes - smooth rounded shapes */
-  .mindmap-node rect,
-  .mindmap-node circle,
-  .mindmap-node polygon,
-  .mindmap-node path:not([class*='edge']) {
+  /* Subgraphs - transparent backdrop, subtle dashed border */
+  .cluster rect {
     rx: 8px;
     ry: 8px;
     stroke: ${palette.border} !important;
-    stroke-width: 1.25px !important;
-    transition: stroke 0.15s ease, opacity 0.15s ease;
-    filter: none !important;
-    cursor: pointer;
-  }
-  .mindmap-node:hover rect,
-  .mindmap-node:hover circle,
-  .mindmap-node:hover polygon {
-    stroke: ${palette.hoverBorder} !important;
-    stroke-width: 1.75px !important;
-  }
-  /* Subgraphs */
-  .cluster rect {
-    rx: 10px;
-    ry: 10px;
-    stroke: ${palette.border} !important;
-    stroke-dasharray: 5, 3;
+    stroke-dasharray: 4, 3;
     stroke-width: 1px !important;
-    fill: ${palette.subgraphBkg} !important;
+    fill: transparent !important;
     filter: none !important;
   }
-  /* High-visibility typography for slides and screens */
+  .cluster-label text,
+  .cluster-label span {
+    font-size: 11px !important;
+    font-weight: 600 !important;
+    fill: ${palette.mutedText} !important;
+    color: ${palette.mutedText} !important;
+  }
+  /* Clean typography */
   text {
     font-family: "Inter", "SF Pro Display", -apple-system, system-ui, sans-serif !important;
     letter-spacing: -0.015em !important;
@@ -529,7 +533,7 @@ export function DiagramStudio({
   }
   .label text, .nodeLabel, .node text, .label, span.nodeLabel {
     font-size: ${activeFontSize} !important;
-    font-weight: 600 !important;
+    font-weight: 500 !important;
     fill: ${palette.textColor} !important;
     color: ${palette.textColor} !important;
   }
@@ -538,48 +542,53 @@ export function DiagramStudio({
     color: ${palette.mutedText} !important;
   }
   .edgeLabel rect {
-    fill: ${palette.cardBg} !important;
-    stroke: ${palette.border} !important;
-    rx: 4px;
-    ry: 4px;
+    fill: ${palette.canvasBg} !important;
+    stroke: none !important;
     filter: none !important;
   }
   .edgeLabel text, .edgeLabel span {
-    font-size: ${fontSz === "xlarge" ? "13px" : "11px"} !important;
+    font-size: ${fontSz === "xlarge" ? "12px" : "11px"} !important;
     font-weight: 500 !important;
-    fill: ${palette.textColor} !important;
-    color: ${palette.textColor} !important;
+    fill: ${palette.mutedText} !important;
+    color: ${palette.mutedText} !important;
   }
 </style>
 `;
         return rawSvg.replace(/(<svg[^>]*>)/i, `$1${injectedStyles}`);
       };
 
+      const uniqueId = `mermaid_diag_${renderSeq}_${Math.random().toString(36).slice(2, 7)}`;
       try {
         setRenderError(null);
-        const uniqueId = `mermaid_diag_${Date.now()}`;
         const { svg } = await mermaid.render(uniqueId, sanitized);
+        if (renderSeq !== renderSeqRef.current) return;
         setSvgContent(postProcessSvg(svg));
       } catch (err: unknown) {
+        if (renderSeq !== renderSeqRef.current) return;
         console.warn("Initial Mermaid render failed, attempting auto-repair:", err);
 
-        if (typeof document !== "undefined") {
-          document.querySelectorAll("[id^='dmermaid_diag_']").forEach((el) => el.remove());
-        }
-
+        const uniqueIdRepair = `mermaid_diag_rep_${renderSeq}_${Math.random().toString(36).slice(2, 7)}`;
         try {
           const repaired = autoRepairMermaid(codeToRender);
-          const uniqueIdRepair = `mermaid_diag_rep_${Date.now()}`;
           const { svg } = await mermaid.render(uniqueIdRepair, repaired);
+          if (renderSeq !== renderSeqRef.current) return;
           setSvgContent(postProcessSvg(svg));
           setMermaidCode(repaired);
           setRenderError(null);
         } catch (err2: unknown) {
+          if (renderSeq !== renderSeqRef.current) return;
           console.error("Auto-repair also failed:", err2);
-          if (typeof document !== "undefined") {
-            document.querySelectorAll("[id^='dmermaid_diag_']").forEach((el) => el.remove());
-          }
           setRenderError(err instanceof Error ? err.message : "Mermaid syntax error");
+        } finally {
+          if (typeof document !== "undefined") {
+            document.getElementById(`d${uniqueIdRepair}`)?.remove();
+            document.getElementById(uniqueIdRepair)?.remove();
+          }
+        }
+      } finally {
+        if (typeof document !== "undefined") {
+          document.getElementById(`d${uniqueId}`)?.remove();
+          document.getElementById(uniqueId)?.remove();
         }
       }
     },
@@ -593,51 +602,18 @@ export function DiagramStudio({
 
   // Flowchart node list for AI expansion
   const flowchartNodes = useMemo(() => {
-    if (diagramType !== "flowchart") return [];
     return extractFlowchartNodes(mermaidCode);
-  }, [diagramType, mermaidCode]);
-
-  // Handle Switch Diagram Type
-  const handleTypeChange = (newType: DiagramType) => {
-    setDiagramType(newType);
-    setSelectedNode(null);
-    setRenderError(null);
-    setApiError(null);
-
-    if (newType === "flowchart") {
-      const sample = SAMPLE_DIAGRAMS.flowcharts[0];
-      setDiagramTitle(sample.title);
-      setMermaidCode(sample.code);
-      setOrientation(sample.orientation);
-    } else {
-      const sample = SAMPLE_DIAGRAMS.mindmaps[0];
-      setDiagramTitle(sample.title);
-      setMermaidCode(sample.code);
-      const tree = parseMindmapToTree(sample.code);
-      setMindmapTree(tree);
-      setMindmapMaxDepth(null);
-    }
-    // Reset zoom
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
-  };
+  }, [mermaidCode]);
 
   // Load sample template
-  const loadSample = (sample: (typeof SAMPLE_DIAGRAMS.flowcharts)[0] | (typeof SAMPLE_DIAGRAMS.mindmaps)[0]) => {
+  const loadSample = (sample: (typeof SAMPLE_DIAGRAMS.flowcharts)[0]) => {
     setDiagramTitle(sample.title);
     setMermaidCode(sample.code);
     setSelectedNode(null);
     setRenderError(null);
     setApiError(null);
     setPrompt("");
-
-    if ("orientation" in sample) {
-      setOrientation(sample.orientation);
-    } else {
-      const tree = parseMindmapToTree(sample.code);
-      setMindmapTree(tree);
-      setMindmapMaxDepth(null);
-    }
+    setOrientation(sample.orientation);
     setZoom(1);
     setPan({ x: 0, y: 0 });
   };
@@ -647,6 +623,7 @@ export function DiagramStudio({
     if (!prompt.trim()) return;
 
     setIsGenerating(true);
+    setStreamingCode("");
     setApiError(null);
 
     try {
@@ -655,17 +632,30 @@ export function DiagramStudio({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt,
-          type: diagramType,
+          type: "flowchart",
           action: "generate",
           orientation,
           complexity,
           compact: isCompactPpt,
+          stream: true,
+          apiConfig: activeApiConfig,
         }),
       });
 
-      const data = await res.json();
+      const contentType = res.headers.get("content-type") || "";
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setApiError(errData.error || "Failed to generate diagram");
+        return;
+      }
 
-      if (!res.ok || !data.success) {
+      const data = contentType.includes("application/x-ndjson")
+        ? await readNdjsonStream<{ success: boolean; code: string; error?: string }>(res, {
+            onChunk: (_delta, fullText) => setStreamingCode(fullText),
+          })
+        : await res.json();
+
+      if (!data.success) {
         setApiError(data.error || "Failed to generate diagram");
         return;
       }
@@ -673,26 +663,22 @@ export function DiagramStudio({
       setDiagramTitle(prompt.slice(0, 45));
       setMermaidCode(data.code);
 
-      if (diagramType === "mindmap") {
-        const tree = parseMindmapToTree(data.code);
-        setMindmapTree(tree);
-        setMindmapMaxDepth(null);
-      }
-
       setZoom(1);
       setPan({ x: 0, y: 0 });
     } catch (e: unknown) {
       setApiError(e instanceof Error ? e.message : "Network error calling AI service");
     } finally {
       setIsGenerating(false);
+      setStreamingCode("");
     }
   };
 
-  // Expand a specific node with AI (Ollama)
+  // Expand a specific node with AI
   const handleAiExpandNode = async () => {
     if (!selectedNode) return;
 
     setIsExpandingNode(true);
+    setStreamingCode("");
     setApiError(null);
 
     try {
@@ -701,32 +687,36 @@ export function DiagramStudio({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: expandPrompt || prompt || diagramTitle,
-          type: diagramType,
+          type: "flowchart",
           action: "expand_node",
           nodeToExpand: selectedNode,
           existingCode: mermaidCode,
           orientation,
           complexity: "deep",
+          stream: true,
+          apiConfig: activeApiConfig,
         }),
       });
 
-      const data = await res.json();
+      const contentType = res.headers.get("content-type") || "";
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setApiError(errData.error || "Failed to expand node");
+        return;
+      }
 
-      if (!res.ok || !data.success) {
+      const data = contentType.includes("application/x-ndjson")
+        ? await readNdjsonStream<{ success: boolean; code: string; error?: string }>(res, {
+            onChunk: (_delta, fullText) => setStreamingCode(fullText),
+          })
+        : await res.json();
+
+      if (!data.success) {
         setApiError(data.error || "Failed to expand node");
         return;
       }
 
-      if (diagramType === "mindmap" && data.expandedChildren && mindmapTree) {
-        const updatedTree = appendChildrenToNode(
-          mindmapTree,
-          selectedNode.id,
-          data.expandedChildren
-        );
-        setMindmapTree(updatedTree);
-        const newCode = treeToMindmap(updatedTree);
-        setMermaidCode(newCode);
-      } else if (diagramType === "flowchart" && data.code) {
+      if (data.code) {
         setMermaidCode(data.code);
       }
 
@@ -735,39 +725,15 @@ export function DiagramStudio({
       setApiError(e instanceof Error ? e.message : "Failed to expand node");
     } finally {
       setIsExpandingNode(false);
+      setStreamingCode("");
     }
-  };
-
-  // Mindmap Expand / Collapse by depth
-  const handleDepthFilter = (depth: number | null) => {
-    setMindmapMaxDepth(depth);
-    if (!mindmapTree) return;
-
-    if (depth === null) {
-      // Expand all
-      const expandedTree = setTreeCollapseByDepth(mindmapTree, 99);
-      setMindmapTree(expandedTree);
-      setMermaidCode(treeToMindmap(expandedTree));
-    } else {
-      const collapsedTree = setTreeCollapseByDepth(mindmapTree, depth);
-      setMindmapTree(collapsedTree);
-      setMermaidCode(treeToMindmap(collapsedTree));
-    }
-  };
-
-  // Mindmap toggle single node collapse
-  const handleToggleNode = (nodeId: string) => {
-    if (!mindmapTree) return;
-    const updatedTree = toggleNodeCollapseInTree(mindmapTree, nodeId);
-    setMindmapTree(updatedTree);
-    setMermaidCode(treeToMindmap(updatedTree));
   };
 
   // Interactive Canvas Node Click Handler
   const handleCanvasClick = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement;
     const nodeEl = target.closest(
-      ".mindmap-node, .node, [id^='flowchart-'], g[class*='node']"
+      ".node, [id^='flowchart-'], g[class*='node']"
     ) as HTMLElement | null;
     if (!nodeEl) return;
 
@@ -1015,72 +981,6 @@ export function DiagramStudio({
     setTimeout(() => setCopiedSvg(false), 2000);
   };
 
-  // Recursive mindmap tree navigator item
-  const renderTreeItem = (node: MindmapTreeNode, depth = 0) => {
-    const hasChildren = node.children && node.children.length > 0;
-    const isSelected = selectedNode?.id === node.id;
-    const totalDescendants = countDescendants(node);
-
-    return (
-      <div key={node.id} className="space-y-0.5">
-        <div
-          className={`flex items-center justify-between py-1 px-1.5 rounded-[6px] text-[11px] font-mono transition-colors group cursor-pointer ${
-            isSelected
-              ? "bg-pink/20 text-white border border-pink/40"
-              : "hover:bg-card/40 text-muted-foreground hover:text-white"
-          }`}
-          style={{ paddingLeft: `${depth * 14 + 6}px` }}
-          onClick={() => setSelectedNode({ id: node.id, label: node.label })}
-        >
-          <div className="flex items-center gap-1.5 truncate">
-            {hasChildren ? (
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleToggleNode(node.id);
-                }}
-                className="p-0.5 hover:text-pink transition-colors text-muted-foreground"
-              >
-                {node.isCollapsed ? (
-                  <ChevronRight className="w-3 h-3 text-pink" />
-                ) : (
-                  <ChevronDown className="w-3 h-3 text-muted-foreground" />
-                )}
-              </button>
-            ) : (
-              <span className="w-3 inline-block" />
-            )}
-            <span className="truncate">{node.label}</span>
-          </div>
-
-          <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100">
-            {hasChildren && node.isCollapsed && (
-              <span className="text-[9px] px-1 py-0.2 bg-pink/20 text-pink rounded-[3px]">
-                +{totalDescendants}
-              </span>
-            )}
-            <button
-              title="Expand with Qwen 2.5 Coder AI"
-              onClick={(e) => {
-                e.stopPropagation();
-                setSelectedNode({ id: node.id, label: node.label });
-              }}
-              className="p-1 hover:text-pink text-muted-foreground transition-colors"
-            >
-              <Sparkles className="w-3 h-3" />
-            </button>
-          </div>
-        </div>
-
-        {hasChildren && !node.isCollapsed && (
-          <div className="border-l border-border/20 ml-2">
-            {node.children.map((c) => renderTreeItem(c, depth + 1))}
-          </div>
-        )}
-      </div>
-    );
-  };
-
   return (
     <div
       className={`flex-1 flex flex-col bg-background text-foreground overflow-hidden ${
@@ -1089,36 +989,15 @@ export function DiagramStudio({
     >
       {/* Studio Top Control Strip */}
       <div className="border-b border-border/40 bg-card/10 px-6 py-3 flex flex-wrap items-center justify-between gap-4">
-        {/* Diagram Type Selector */}
+        {/* Flowchart Badge & Orientation */}
         <div className="flex items-center gap-2">
-          <div className="flex items-center bg-background p-0.5 rounded-[8px] border border-border/40">
-            <button
-              onClick={() => handleTypeChange("flowchart")}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-[6px] text-xs font-mono font-bold transition-all ${
-                diagramType === "flowchart"
-                  ? "bg-pink text-pink-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-white"
-              }`}
-            >
-              <Workflow className="w-3.5 h-3.5" />
-              Flowchart
-            </button>
-            <button
-              onClick={() => handleTypeChange("mindmap")}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-[6px] text-xs font-mono font-bold transition-all ${
-                diagramType === "mindmap"
-                  ? "bg-pink text-pink-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-white"
-              }`}
-            >
-              <BrainCircuit className="w-3.5 h-3.5" />
-              Mindmap
-            </button>
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-[8px] bg-pink text-pink-foreground text-xs font-mono font-bold shadow-sm">
+            <Workflow className="w-3.5 h-3.5" />
+            Flowchart
           </div>
 
           {/* Orientation switch for flowcharts */}
-          {diagramType === "flowchart" && (
-            <div className="flex items-center bg-background p-0.5 rounded-[6px] border border-border/30 text-[10px] font-mono">
+          <div className="flex items-center bg-background p-0.5 rounded-[6px] border border-border/30 text-[10px] font-mono">
               {(["TD", "LR"] as const).map((dir) => (
                 <button
                   key={dir}
@@ -1138,7 +1017,6 @@ export function DiagramStudio({
                 </button>
               ))}
             </div>
-          )}
         </div>
 
         {/* Complexity Level */}
@@ -1168,21 +1046,23 @@ export function DiagramStudio({
             ))}
           </div>
 
-          {/* Ollama Engine Status & Details Badge */}
+          {/* Self-Hosted AI Status & Config Badge */}
           <button
-            onClick={() => setShowOllamaModal(true)}
+            onClick={() => setShowLlmModal(true)}
             className="flex items-center gap-2 px-3 py-1.5 rounded-[6px] bg-card border border-border/40 hover:border-pink/50 transition-all text-xs font-mono group"
-            title="Click to view Ollama server & model info"
+            title="Click to configure Self-Hosted AI endpoint, model, and key"
           >
             <span
               className={`w-2 h-2 rounded-full ${
-                ollamaOnline ? "bg-green-400" : "bg-red-500"
+                llmOnline ? "bg-green-400" : "bg-amber-400"
               }`}
             />
-            <Server className="w-3.5 h-3.5 text-pink" />
-            <span className="text-white font-bold">Ollama:</span>
+            <Cpu className="w-3.5 h-3.5 text-pink" />
+            <span className="text-white font-bold uppercase">
+              {llmProvider === "selfhosted" ? "Self-Hosted" : `${llmProvider} API`}:
+            </span>
             <span className="text-pink font-semibold bg-pink/10 px-1.5 py-0.5 rounded text-[11px]">
-              {ollamaModel}
+              {llmModel}
             </span>
           </button>
         </div>
@@ -1197,11 +1077,11 @@ export function DiagramStudio({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-white font-mono text-xs font-bold uppercase tracking-wider">
                 <Sparkles className="w-4 h-4 text-pink" />
-                Generate with Qwen 2.5 Coder
+                Generate with Self-Hosted AI
               </div>
               <span className="text-[9px] font-mono text-pink bg-pink/10 px-2 py-0.5 rounded-[4px] flex items-center gap-1">
                 <Cpu className="w-3 h-3 text-pink" />
-                <span>{ollamaModel}</span>
+                <span>{llmModel}</span>
               </span>
             </div>
 
@@ -1209,11 +1089,7 @@ export function DiagramStudio({
               <textarea
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder={
-                  diagramType === "flowchart"
-                    ? "e.g. Distributed user authentication & OAuth2 flow with token refresh and redis caching..."
-                    : "e.g. Complete roadmap for AI engineer in 2026 covering LLMs, agents, RAG, and fine-tuning..."
-                }
+                placeholder="e.g. Distributed user authentication & OAuth2 flow with token refresh and redis caching..."
                 rows={3}
                 className="w-full bg-background border border-border/40 rounded-[8px] p-3 text-xs font-mono text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:border-pink resize-none"
               />
@@ -1226,12 +1102,12 @@ export function DiagramStudio({
                 {isGenerating ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    Generating with Qwen 2.5 Coder...
+                    Generating via {llmProvider === "selfhosted" ? "Self-Hosted" : llmProvider.toUpperCase()}...
                   </>
                 ) : (
                   <>
                     <Sparkles className="w-3.5 h-3.5 fill-current" />
-                    Generate {diagramType === "flowchart" ? "Flowchart" : "Mindmap"}
+                    Generate Flowchart
                   </>
                 )}
               </button>
@@ -1243,10 +1119,7 @@ export function DiagramStudio({
                 Sample Prompts &amp; Templates:
               </span>
               <div className="flex flex-wrap gap-1.5">
-                {(diagramType === "flowchart"
-                  ? SAMPLE_DIAGRAMS.flowcharts
-                  : SAMPLE_DIAGRAMS.mindmaps
-                ).map((s) => (
+                {SAMPLE_DIAGRAMS.flowcharts.map((s) => (
                   <button
                     key={s.id}
                     onClick={() => loadSample(s)}
@@ -1267,90 +1140,16 @@ export function DiagramStudio({
                 <div className="flex-1 leading-relaxed">{apiError}</div>
               </div>
               <button
-                onClick={() => setShowOllamaModal(true)}
+                onClick={() => setShowLlmModal(true)}
                 className="w-full text-center py-1 px-2 rounded-[4px] bg-destructive/20 hover:bg-destructive/30 text-white font-bold transition-colors"
               >
-                View Ollama Diagnostics &amp; Setup →
+                Configure Self-Hosted AI &amp; Key →
               </button>
             </div>
           )}
 
-          {/* Expandable Controls Panel */}
-          {diagramType === "mindmap" ? (
-            <div className="bg-card/30 border border-border/40 rounded-[10px] p-4 space-y-3">
-              <div className="flex items-center justify-between border-b border-border/20 pb-2">
-                <div className="flex items-center gap-2 text-white font-mono text-xs font-bold uppercase tracking-wider">
-                  <FolderTree className="w-4 h-4 text-pink" />
-                  Expandable Depth
-                </div>
-                <span className="text-[10px] font-mono text-muted-foreground">
-                  {mindmapMaxDepth ? `Max Level ${mindmapMaxDepth}` : "All Expanded"}
-                </span>
-              </div>
-
-              {/* Depth Filter Buttons */}
-              <div className="grid grid-cols-4 gap-1 bg-background p-1 rounded-[6px] border border-border/30 text-[10px] font-mono">
-                <button
-                  onClick={() => handleDepthFilter(1)}
-                  className={`py-1 rounded-[4px] transition-colors ${
-                    mindmapMaxDepth === 1
-                      ? "bg-pink text-pink-foreground font-bold"
-                      : "text-muted-foreground hover:text-white"
-                  }`}
-                >
-                  Root Only
-                </button>
-                <button
-                  onClick={() => handleDepthFilter(2)}
-                  className={`py-1 rounded-[4px] transition-colors ${
-                    mindmapMaxDepth === 2
-                      ? "bg-pink text-pink-foreground font-bold"
-                      : "text-muted-foreground hover:text-white"
-                  }`}
-                >
-                  Level 2
-                </button>
-                <button
-                  onClick={() => handleDepthFilter(3)}
-                  className={`py-1 rounded-[4px] transition-colors ${
-                    mindmapMaxDepth === 3
-                      ? "bg-pink text-pink-foreground font-bold"
-                      : "text-muted-foreground hover:text-white"
-                  }`}
-                >
-                  Level 3
-                </button>
-                <button
-                  onClick={() => handleDepthFilter(null)}
-                  className={`py-1 rounded-[4px] transition-colors ${
-                    mindmapMaxDepth === null
-                      ? "bg-pink text-pink-foreground font-bold"
-                      : "text-muted-foreground hover:text-white"
-                  }`}
-                >
-                  Expand All
-                </button>
-              </div>
-
-              {/* Mindmap Hierarchy Outline */}
-              <div className="space-y-1 pt-2">
-                <span className="text-[9px] font-mono text-muted-foreground uppercase tracking-wider">
-                  Branch Navigator (Click to select / fold):
-                </span>
-                <div className="max-h-[220px] overflow-y-auto bg-background/50 border border-border/20 rounded-[8px] p-2 space-y-1">
-                  {mindmapTree ? (
-                    renderTreeItem(mindmapTree)
-                  ) : (
-                    <div className="text-[10px] font-mono text-muted-foreground p-2">
-                      No mindmap tree parsed yet.
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          ) : (
-            /* Flowchart Node Selector */
-            <div className="bg-card/30 border border-border/40 rounded-[10px] p-4 space-y-3">
+          {/* Flowchart Node Selector */}
+          <div className="bg-card/30 border border-border/40 rounded-[10px] p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-border/20 pb-2">
                 <div className="flex items-center gap-2 text-white font-mono text-xs font-bold uppercase tracking-wider">
                   <Sliders className="w-4 h-4 text-pink" />
@@ -1379,7 +1178,6 @@ export function DiagramStudio({
                 </select>
               </div>
             </div>
-          )}
 
           {/* AI Node Expansion Execution Card */}
           {selectedNode && (
@@ -1414,7 +1212,7 @@ export function DiagramStudio({
                 {isExpandingNode ? (
                   <>
                     <RefreshCw className="w-3 h-3 animate-spin" />
-                    Expanding with Qwen 2.5 Coder...
+                    Expanding via {llmProvider === "selfhosted" ? "Self-Hosted" : llmProvider.toUpperCase()}...
                   </>
                 ) : (
                   <>
@@ -1513,8 +1311,7 @@ export function DiagramStudio({
               </div>
 
               {/* Compact PPT Mode Toggle for Flowcharts */}
-              {diagramType === "flowchart" && (
-                <button
+              <button
                   onClick={() => setIsCompactPpt(!isCompactPpt)}
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-[7px] text-xs font-mono transition-all border ${
                     isCompactPpt
@@ -1526,7 +1323,6 @@ export function DiagramStudio({
                   <Presentation className="w-3.5 h-3.5 text-pink" />
                   <span>Compact PPT</span>
                 </button>
-              )}
 
               {/* Text Size Selector */}
               <div className="flex items-center gap-1 bg-background p-0.5 rounded-[8px] border border-border/40 text-xs font-mono">
@@ -1635,40 +1431,11 @@ export function DiagramStudio({
               onWheel={handleWheel}
               style={{
                 backgroundColor: currentPalette.canvasBg,
-                backgroundImage: `radial-gradient(circle, ${currentPalette.canvasDot} 1px, transparent 1px)`,
-                backgroundSize: "20px 20px",
               }}
               className={`flex-1 overflow-hidden relative flex items-center justify-center select-none ${
                 isDragging ? "cursor-grabbing" : "cursor-grab"
               }`}
             >
-              {/* Floating Helper Tip */}
-              <div
-                className={`absolute top-4 left-4 z-10 px-3 py-1.5 backdrop-blur-md rounded-[6px] border text-[9px] font-mono pointer-events-none flex items-center gap-2 ${
-                  colorMode === "dark"
-                    ? "bg-black/70 border-border/30 text-muted-foreground shadow-lg"
-                    : "bg-white/90 border-slate-200 text-slate-700 shadow-md"
-                }`}
-              >
-                <Info className="w-3 h-3 text-pink" />
-                <span>Drag to pan · Unlimited focal zoom · Click node to expand</span>
-              </div>
-
-              {/* Diagram Title Banner */}
-              <div
-                className={`absolute top-4 right-4 z-10 px-3 py-1.5 backdrop-blur-md rounded-[6px] border text-[10px] font-mono pointer-events-none flex items-center gap-2 ${
-                  colorMode === "dark"
-                    ? "bg-black/70 border-border/30 text-white shadow-lg"
-                    : "bg-white/90 border-slate-200 text-slate-900 shadow-md"
-                }`}
-              >
-                <span
-                  className="w-2 h-2 rounded-full"
-                  style={{ backgroundColor: currentPalette.accent }}
-                />
-                {diagramTitle}
-              </div>
-
               {/* Floating Node Selection Action Bar */}
               {selectedNode && (
                 <div className="absolute bottom-4 left-4 z-10 px-3 py-1.5 bg-black/80 backdrop-blur-md rounded-[8px] border border-pink/40 text-[11px] font-mono text-white flex items-center gap-2 shadow-2xl animate-in fade-in slide-in-from-bottom-2">
@@ -1710,6 +1477,27 @@ export function DiagramStudio({
                 </div>
               )}
 
+              {/* Live Streaming Code Overlay */}
+              {(isGenerating || isExpandingNode) && (
+                <div className="absolute inset-4 z-30 bg-background/95 backdrop-blur-md border border-pink/40 rounded-[12px] p-5 flex flex-col gap-3 shadow-2xl">
+                  <div className="flex items-center justify-between border-b border-border/40 pb-2.5">
+                    <div className="flex items-center gap-2 text-xs font-mono font-bold text-white">
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-pink" />
+                      <span>
+                        Live Mermaid Code Stream ({llmProvider.toUpperCase()} · {llmModel})
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono text-pink">
+                      {streamingCode.length} chars
+                    </span>
+                  </div>
+                  <pre className="flex-1 overflow-auto bg-card/40 border border-border/30 rounded-[8px] p-4 font-mono text-xs text-pink leading-relaxed whitespace-pre-wrap">
+                    {streamingCode || "Waiting for first token from AI model..."}
+                    <span className="inline-block w-2 h-3.5 bg-pink animate-pulse ml-0.5 align-middle" />
+                  </pre>
+                </div>
+              )}
+
               {/* Render Error Overlay */}
               {renderError ? (
                 <div className="p-6 max-w-md bg-destructive/10 border border-destructive/30 rounded-[10px] text-destructive text-xs font-mono space-y-3 z-20 shadow-xl">
@@ -1722,11 +1510,7 @@ export function DiagramStudio({
                   </pre>
                   <button
                     onClick={() => {
-                      const sample =
-                        diagramType === "flowchart"
-                          ? SAMPLE_DIAGRAMS.flowcharts[0].code
-                          : SAMPLE_DIAGRAMS.mindmaps[0].code;
-                      setMermaidCode(sample);
+                      setMermaidCode(SAMPLE_DIAGRAMS.flowcharts[0].code);
                     }}
                     className="px-3 py-1.5 rounded-[6px] bg-destructive/20 hover:bg-destructive/30 text-white font-bold transition-colors"
                   >
@@ -1818,12 +1602,12 @@ export function DiagramStudio({
           <div className="border-t border-border/40 p-6 bg-card/10 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-4 text-xs font-mono text-muted-foreground">
               <div>
-                Type: <span className="text-white capitalize">{diagramType}</span>
+                Type: <span className="text-white capitalize">flowchart</span>
               </div>
               <div className="hidden sm:inline">
                 Orientation:{" "}
                 <span className="text-white">
-                  {diagramType === "flowchart" ? orientation : "radial"}
+                  {orientation}
                 </span>
               </div>
               <div className="hidden sm:inline">
@@ -1865,17 +1649,17 @@ export function DiagramStudio({
         </section>
       </div>
 
-      {/* Ollama Engine & Model Status Modal */}
-      {showOllamaModal && (
+      {/* Self-Hosted AI Configuration Modal */}
+      {showLlmModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-in fade-in duration-150">
           <div className="bg-card border border-border/60 rounded-[12px] p-6 max-w-lg w-full space-y-5 shadow-2xl font-mono">
             <div className="flex items-center justify-between border-b border-border/30 pb-3">
               <div className="flex items-center gap-2 text-white font-bold text-sm">
-                <Server className="w-4 h-4 text-pink" />
-                Ollama Engine &amp; Model Status
+                <Cpu className="w-4 h-4 text-pink" />
+                Self-Hosted AI Configuration
               </div>
               <button
-                onClick={() => setShowOllamaModal(false)}
+                onClick={() => setShowLlmModal(false)}
                 className="text-muted-foreground hover:text-white p-1 rounded transition-colors"
                 aria-label="Close modal"
               >
@@ -1883,75 +1667,130 @@ export function DiagramStudio({
               </button>
             </div>
 
-            {/* Ollama Server Status */}
+            {/* API Connection Status */}
             <div className="space-y-1.5 text-xs">
               <span className="text-muted-foreground uppercase text-[10px] tracking-wider">
-                Ollama Daemon Status:
+                Endpoint Status:
               </span>
-              <div className="p-3 bg-background border border-border/30 rounded-[6px] flex items-center justify-between">
+              <div className="p-3 bg-background border border-border/30 rounded-[6px] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span
                     className={`w-2.5 h-2.5 rounded-full ${
-                      ollamaOnline ? "bg-green-400" : "bg-red-500"
+                      llmOnline ? "bg-green-400" : "bg-amber-400"
                     }`}
                   />
-                  <span className={ollamaOnline ? "text-green-400 font-bold" : "text-destructive font-bold"}>
-                    {ollamaOnline ? "Online & Ready" : "Unreachable"}
+                  <span className={llmOnline ? "text-green-400 font-bold" : "text-amber-400 font-bold"}>
+                    {llmOnline ? "Connected & Ready" : "API Key Required"}
                   </span>
                 </div>
-                <code className="text-[11px] text-pink bg-pink/10 px-2 py-0.5 rounded">
-                  {ollamaBaseUrl}
-                </code>
+                <span className="text-[10px] text-muted-foreground">
+                  {clientApiKey.trim()
+                    ? "Using browser API key"
+                    : hasServerKey
+                      ? `Server key (${serverKeyMasked || "configured"})`
+                      : "No key configured"}
+                </span>
               </div>
             </div>
 
-            {/* Active Model Config */}
+            {/* Provider Selector */}
             <div className="space-y-1.5 text-xs">
               <span className="text-muted-foreground uppercase text-[10px] tracking-wider">
-                Configured Model (.env.local):
+                AI Backend:
               </span>
-              <div className="p-3 bg-background border border-border/30 rounded-[6px] flex items-center justify-between">
-                <span className="text-white font-bold">{ollamaModel}</span>
-                <span className="text-[10px] text-green-400 bg-green-400/10 px-2 py-0.5 rounded border border-green-400/20">
-                  Active
-                </span>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: "selfhosted", label: "Self-Hosted", defaultModel: "qwen2.5-coder:3b" },
+                    { id: "gemini", label: "Google Gemini", defaultModel: "gemini-2.5-flash" },
+                    { id: "anthropic", label: "Anthropic", defaultModel: "claude-3-5-sonnet-latest" },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setLlmProvider(p.id);
+                      setLlmModel(p.defaultModel);
+                    }}
+                    className={`py-2 px-2 rounded-[6px] border text-[11px] font-bold transition-all ${
+                      llmProvider === p.id
+                        ? "border-pink bg-pink/15 text-white"
+                        : "border-border/30 bg-background text-muted-foreground hover:text-white"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
               </div>
             </div>
 
-            {/* Installed Models */}
-            {installedModels.length > 0 && (
-              <div className="space-y-1.5 text-xs">
-                <span className="text-muted-foreground uppercase text-[10px] tracking-wider">
-                  Installed Models in Ollama:
-                </span>
-                <div className="flex flex-wrap gap-1.5 p-2 bg-background border border-border/30 rounded-[6px]">
-                  {installedModels.map((m) => (
-                    <span
-                      key={m}
-                      className="px-2 py-0.5 rounded text-[10px] bg-card border border-border/40 text-foreground"
-                    >
-                      {m}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Setup & Run Instructions */}
-            <div className="space-y-1.5 text-[11px] text-muted-foreground bg-background/50 border border-border/20 rounded-[6px] p-3 leading-relaxed">
-              <div className="text-white font-bold text-xs mb-1">Quick Setup &amp; Execution:</div>
-              <div>• Native CLI: <code className="text-pink">ollama run qwen2.5-coder:1.5b</code></div>
-              <div>• Docker Compose: <code className="text-pink">docker compose up -d</code></div>
-              <div>• Switch model: update <code className="text-pink">OLLAMA_MODEL</code> in <code className="text-pink">.env.local</code></div>
+            {/* Model Input */}
+            <div className="space-y-1.5 text-xs">
+              <label className="text-muted-foreground uppercase text-[10px] tracking-wider block">
+                Model ID:
+              </label>
+              <input
+                type="text"
+                value={llmModel}
+                onChange={(e) => setLlmModel(e.target.value)}
+                placeholder="e.g. qwen2.5-coder:3b, gemma3:4b, gemini-2.5-flash"
+                className="w-full bg-background border border-border/40 rounded-[6px] px-3 py-2 text-xs text-white focus:outline-none focus:border-pink"
+              />
             </div>
 
-            <div className="flex items-center justify-end pt-2 border-t border-border/30">
+            {/* API Key Input */}
+            <div className="space-y-1.5 text-xs">
+              <label className="text-muted-foreground uppercase text-[10px] tracking-wider block">
+                Bearer Token / API Key (Optional if configured via server env):
+              </label>
+              <input
+                type="password"
+                value={clientApiKey}
+                onChange={(e) => setClientApiKey(e.target.value)}
+                placeholder={hasServerKey ? "Leave blank to use server key" : "Paste your Bearer token or API key"}
+                className="w-full bg-background border border-border/40 rounded-[6px] px-3 py-2 text-xs text-white focus:outline-none focus:border-pink"
+              />
+            </div>
+
+            {/* Optional Custom Base URL */}
+            <div className="space-y-1.5 text-xs">
+              <label className="text-muted-foreground uppercase text-[10px] tracking-wider block">
+                Self-Hosted Endpoint URL (Ollama, vLLM, llama.cpp):
+              </label>
+              <input
+                type="text"
+                value={customBaseUrl}
+                onChange={(e) => setCustomBaseUrl(e.target.value)}
+                placeholder={llmBaseUrl}
+                className="w-full bg-background border border-border/40 rounded-[6px] px-3 py-2 text-xs text-white focus:outline-none focus:border-pink"
+              />
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-border/30">
               <button
-                onClick={() => setShowOllamaModal(false)}
-                className="px-4 py-2 text-xs font-bold rounded-[6px] bg-pink text-pink-foreground hover:opacity-90 transition-all"
+                type="button"
+                onClick={clearApiOverrides}
+                className="px-3 py-2 text-xs rounded-[6px] border border-border/40 text-muted-foreground hover:text-white transition-all"
               >
-                Close
+                Reset Overrides
               </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowLlmModal(false)}
+                  className="px-3 py-2 text-xs rounded-[6px] border border-border/40 text-muted-foreground hover:text-white transition-all"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={saveApiSettings}
+                  className="px-4 py-2 text-xs font-bold rounded-[6px] bg-pink text-pink-foreground hover:opacity-90 transition-all"
+                >
+                  Save Settings
+                </button>
+              </div>
             </div>
           </div>
         </div>

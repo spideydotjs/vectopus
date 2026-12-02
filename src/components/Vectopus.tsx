@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { VectopusLogo } from "./VectopusLogo";
 import { DiagramStudio } from "./DiagramStudio";
+import { AiSvgStudio } from "./AiSvgStudio";
 import { vectorizePng, type Mode, type Smoothing, type VectorizeOptions } from "@/lib/vectorize";
 import { preprocessImage, type PreprocessOptions } from "@/lib/preprocessor";
 import {
@@ -13,7 +14,6 @@ import {
   RefreshCw,
   ZoomIn,
   ZoomOut,
-  Maximize2,
   Trash2,
   Palette,
   Sparkles,
@@ -21,11 +21,7 @@ import {
   FileCode,
   Layers,
   Image as ImageIcon,
-  Expand,
-  Settings,
-  Grid,
   Info,
-  Maximize,
   Sun,
   Moon,
 } from "lucide-react";
@@ -58,8 +54,8 @@ export function Vectopus() {
     }
   }, [colorMode]);
 
-  // Studio navigation mode - default to diagrams (flowcharts/mindmaps)
-  const [activeStudio, setActiveStudio] = useState<"vectorizer" | "diagrams">("diagrams");
+  // Studio navigation mode - default to diagrams (flowcharts)
+  const [activeStudio, setActiveStudio] = useState<"vectorizer" | "diagrams" | "svg-generator">("diagrams");
 
   // AI Vector Refine states
   const [rawSvg, setRawSvg] = useState<string | null>(null);
@@ -319,6 +315,14 @@ export function Vectopus() {
     setIsRefining(true);
     setRefineErr(null);
     try {
+      let apiConfig: Record<string, string> | undefined;
+      try {
+        const raw = localStorage.getItem("vectopus_api_config");
+        if (raw) apiConfig = JSON.parse(raw);
+      } catch {
+        // Ignore storage errors
+      }
+
       const res = await fetch("/api/refine-svg", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -326,6 +330,7 @@ export function Vectopus() {
           svg: rawSvg || svg,
           prompt: refinePrompt.trim() || undefined,
           preset: refinePreset,
+          apiConfig,
         }),
       });
       const data = await res.json();
@@ -566,9 +571,24 @@ export function Vectopus() {
             }`}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>Flowcharts &amp; Mindmaps</span>
+            <span>Flowcharts</span>
             <span className="text-[9px] px-1.5 py-0.2 bg-white/20 text-white rounded font-mono uppercase tracking-wider">
-              Ollama
+              Self-Hosted
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveStudio("svg-generator")}
+            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-[7px] text-xs font-mono font-bold transition-all ${
+              activeStudio === "svg-generator"
+                ? "bg-pink text-pink-foreground shadow-sm"
+                : "text-muted-foreground hover:text-white"
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>AI SVG Generator</span>
+            <span className="text-[9px] px-1.5 py-0.2 bg-white/20 text-white rounded font-mono uppercase tracking-wider">
+              23K+ SVGs
             </span>
           </button>
         </div>
@@ -616,6 +636,8 @@ export function Vectopus() {
           colorMode={colorMode}
           onToggleColorMode={(m) => setColorMode(m)}
         />
+      ) : activeStudio === "svg-generator" ? (
+        <AiSvgStudio />
       ) : (
         <main className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden h-[calc(100vh-69px)]">
         {/* Left Control Sidebar */}
@@ -1037,7 +1059,7 @@ export function Vectopus() {
                 )}
               </button>
 
-              {/* 3. AI Vector Refine with Ollama / Qwen 2.5 Coder */}
+              {/* 3. AI Vector Refine with Cloud AI API */}
               {svg && (
                 <div className="bg-card/40 border border-pink/30 rounded-[10px] p-4 space-y-4 animate-in fade-in duration-200">
                   <div className="flex items-center justify-between border-b border-border/30 pb-2">
@@ -1047,10 +1069,10 @@ export function Vectopus() {
                         3. AI Vector Refine
                       </h3>
                     </div>
-                    {/* Model Badge */}
+                    {/* API Badge */}
                     <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-[4px] bg-background border border-border/30 text-[9px] font-mono text-white">
                       <span className="w-1.5 h-1.5 rounded-full bg-green-400" />
-                      <span>Qwen 2.5 Coder</span>
+                      <span>Cloud API</span>
                     </div>
                   </div>
 
@@ -1115,14 +1137,14 @@ export function Vectopus() {
                       {isRefining ? (
                         <>
                           <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          refining vector with Qwen 2.5 Coder...
+                          refining vector with Gemma 3...
                         </>
                       ) : (
                         <>
                           <Sparkles className="w-3.5 h-3.5 fill-current" />
                           {isRefined
-                            ? "re-refine with Qwen 2.5 Coder"
-                            : "refine vector with Qwen 2.5 Coder"}
+                            ? "re-refine with Gemma 3"
+                            : "refine vector with Gemma 3"}
                         </>
                       )}
                     </button>
